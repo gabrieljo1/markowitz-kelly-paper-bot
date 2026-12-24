@@ -1,124 +1,68 @@
-"""Paper-trading execution layer. No broker, no real money.
-
-Maintains a virtual account (cash + share positions), converts target
-weights into share deltas at current prices, and appends every fill to
-a JSON trade log.
-"""
+"""A virtual long-only account: cash plus fractional shares. No broker, no real money."""
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
-from pathlib import Path
-
-from paperbot.config import load_config
+_DUST = 0.01  # ignore trades worth less than a cent
 
 
 class PaperAccount:
-    """Virtual long-only account: cash plus fractional share positions."""
-
-    def __init__(self, config: dict | None = None, log_path: Path | str | None = None):
-        self.config = config or load_config()
-        exec_cfg = self.config["execution"]
-        self.cash = float(exec_cfg["initial_capital"])
+    def __init__(self, cash: float, cost_bps: float = 0.0):
+        self.cash = float(cash)
         self.positions: dict[str, float] = {}  # ticker -> shares
-        self.log_path = Path(log_path or Path(__file__).parent / exec_cfg["trade_log"])
+        self.costs = 0.0  # total paid so far
+        self.traded = 0.0  # total value traded so far
+        self._rate = cost_bps / 10_000
 
-    # ------------------------------------------------------------------
-    def save_state(self, path: Path | str) -> None:
-        """Persist cash and positions so a restart resumes the same account."""
-        state = {
-            "cash": self.cash,
-            "positions": self.positions,
-            "saved_at": datetime.now(UTC).isoformat(),
-        }
-        Path(path).write_text(json.dumps(state, indent=2))
+    def value(self, prices: dict[str, float]) -> float:
+        return self.cash + sum(n * prices[t] for t, n in self.positions.items())
 
-    def load_state(self, path: Path | str) -> bool:
-        """Restore a previously saved account state. Returns True if loaded."""
-        path = Path(path)
-        if not path.exists():
-            return False
-        try:
-            state = json.loads(path.read_text())
-            self.cash = float(state["cash"])
-            self.positions = {t: float(s) for t, s in state["positions"].items()}
-            return True
-        except (json.JSONDecodeError, KeyError, ValueError):
-            return False
+    def weights(self, prices: dict[str, float]) -> dict[str, float]:
+        total = self.value(prices)
+        return {t: self.positions.get(t, 0.0) * p / total for t, p in prices.items()}
 
-    # ------------------------------------------------------------------
-    def portfolio_value(self, prices: dict[str, float]) -> float:
-        value = self.cash
-        for ticker, shares in self.positions.items():
-            value += shares * prices[ticker]
-        return value
+    def rebalance(self, target: dict[str, float], prices: dict[str, float]) -> list[dict]:
+        """Trade to the target weights at these prices and return the fills.
 
-    def current_weights(self, prices: dict[str, float]) -> dict[str, float]:
-        total = self.portfolio_value(prices)
-        return {t: (self.positions.get(t, 0.0) * prices[t]) / total for t in prices}
-
-    # ------------------------------------------------------------------
-    def rebalance(
-        self,
-        target_weights: dict[str, float],
-        prices: dict[str, float],
-        timestamp: str | None = None,
-        note: str = "",
-    ) -> list[dict]:
-        """Trade the account to the target weights at the given prices.
-
-        Returns the list of paper fills (also appended to the JSON log).
+        Anything held but not in ``target`` is sold. The cost is set aside before sizing, so a
+        fully invested target cannot overdraw the account.
         """
-        timestamp = timestamp or datetime.now(UTC).isoformat()
-        total = self.portfolio_value(prices)
+        total = self.value(prices)
+        wanted = {t: target.get(t, 0.0) for t in {**self.positions, **target}}
+        moves = (abs(w * total - self.positions.get(t, 0.0) * prices[t]) for t, w in wanted.items())
+        total -= self._rate * sum(m for m in moves if m >= _DUST)
+
         fills = []
-
-        for ticker, weight in target_weights.items():
+        for ticker, weight in wanted.items():
             price = prices[ticker]
-            target_shares = (weight * total) / price
-            delta = target_shares - self.positions.get(ticker, 0.0)
-            if abs(delta * price) < 0.01:  # ignore sub-cent dust
+            shares = weight * total / price
+            delta = shares - self.positions.get(ticker, 0.0)
+            notional = abs(delta) * price
+            if notional < _DUST:
                 continue
-            self.positions[ticker] = target_shares
-            self.cash -= delta * price
-            fills.append(
-                {
-                    "timestamp": timestamp,
-                    "ticker": ticker,
-                    "side": "BUY" if delta > 0 else "SELL",
-                    "shares": round(abs(delta), 6),
-                    "price": round(price, 4),
-                    "notional": round(abs(delta) * price, 2),
-                    "mode": "paper",
-                    "note": note,
-                }
-            )
-
-        if fills:
-            self._append_log(fills, total, target_weights, timestamp)
+            cost = notional * self._rate
+            self.cash -= delta * price + cost
+            self.costs += cost
+            self.traded += notional
+            if shares > 0:
+                self.positions[ticker] = shares
+            else:
+                self.positions.pop(ticker, None)
+            side = "BUY" if delta > 0 else "SELL"
+            fills.append({"ticker": ticker, "side": side, "shares": abs(delta), "price": price})
         return fills
 
-    # ------------------------------------------------------------------
-    def _append_log(
-        self,
-        fills: list[dict],
-        portfolio_value: float,
-        target_weights: dict[str, float],
-        timestamp: str,
-    ) -> None:
-        entry = {
-            "timestamp": timestamp,
-            "portfolio_value": round(portfolio_value, 2),
-            "cash_after": round(self.cash, 2),
-            "target_weights": {t: round(w, 4) for t, w in target_weights.items()},
-            "fills": fills,
+    def to_dict(self) -> dict:
+        return {
+            "cash": self.cash,
+            "positions": self.positions,
+            "costs": self.costs,
+            "traded": self.traded,
         }
-        log = []
-        if self.log_path.exists():
-            try:
-                log = json.loads(self.log_path.read_text())
-            except json.JSONDecodeError:
-                log = []
-        log.append(entry)
-        self.log_path.write_text(json.dumps(log, indent=2))
+
+    @classmethod
+    def from_dict(cls, state: dict, cost_bps: float = 0.0) -> PaperAccount:
+        account = cls(state["cash"], cost_bps)
+        account.positions = dict(state["positions"])
+        account.costs = state["costs"]
+        account.traded = state["traded"]
+        return account

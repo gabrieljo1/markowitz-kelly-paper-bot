@@ -188,9 +188,7 @@ class TestGridSearch:
     def _recompute_g_adj(self, x, a, b, n_boot, block_len, f_cap, seed):
         """Per-pair bootstrap stats from the same seeded sample matrix."""
         samples = ko.block_bootstrap(x, n_boot, block_len, np.random.default_rng(seed))
-        mu = samples.mean(axis=1)
-        s2 = np.maximum(samples.var(axis=1, ddof=1), 1e-12)
-        theta = (2 * mu - s2) / s2
+        mu, s2, theta = ko.drift_inputs(samples)
         p = ko.barrier_prob(theta, a, b)
         tau = ko.expected_tau(mu, s2, a, b, p)
         f = np.clip(ko.kelly_fraction(p, a, b), 0.0, f_cap)
@@ -272,3 +270,36 @@ class TestPortfolioLogReturns:
         closes = pd.DataFrame({"AAA": [1.0, 2.0]})
         with pytest.raises(ValueError):
             ko.portfolio_log_returns(closes, {"ZZZ": 1.0})
+
+
+# -------------------------------------------------- inputs from log-returns
+class TestDriftInputs:
+    def test_log_return_mean_is_the_log_price_drift(self):
+        # The data are log-returns, so their mean already is nu. Subtracting
+        # sigma^2/2 from it again would understate the drift.
+        samples = np.random.default_rng(4).normal(2e-4, 5e-3, size=(20, 400))
+        mu, s2, theta = ko.drift_inputs(samples)
+        nu = samples.mean(axis=1)
+        assert mu - s2 / 2 == pytest.approx(nu)
+        assert theta == pytest.approx(2 * nu / s2)
+
+
+class TestWhatTheOverlayReallyDoes:
+    """Under a cap of 1, the barrier search has almost nothing to decide."""
+
+    def test_capped_growth_is_the_same_for_every_barrier_pair(self):
+        mu, s2 = 1.9e-4, 3.3e-3**2
+        nu = mu - s2 / 2
+        for a in (0.005, 0.01, 0.03):
+            for b in (0.005, 0.02, 0.04):
+                p = ko.barrier_prob(2 * nu / s2, a, b)
+                assert ko.kelly_fraction(p, a, b) > 10  # so the cap binds
+                growth = ko.log_growth(1.0, p, a, b) / ko.expected_tau(mu, s2, a, b, p)
+                assert growth == pytest.approx(nu)
+
+    def test_f_star_is_close_to_the_share_of_samples_with_positive_drift(self):
+        x = np.random.default_rng(6).normal(1e-4, 3e-3, size=420)
+        rng = np.random.default_rng
+        res = ko.optimise_overlay(x, [0.005], [0.005], 1000, 35, 1.0, 1.0, rng(1))
+        samples = ko.block_bootstrap(x, 1000, 35, rng(1))
+        assert res.f_star == pytest.approx((samples.mean(axis=1) > 0).mean(), abs=0.03)

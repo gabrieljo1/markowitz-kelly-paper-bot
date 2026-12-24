@@ -29,10 +29,7 @@ the scheduler. Paper trading only — no real money.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -84,6 +81,18 @@ def block_bootstrap(
     offsets = np.arange(block_len)
     idx = (starts[:, :, None] + offsets[None, None, :]) % t
     return x[idx.reshape(n_samples, -1)[:, :t]]
+
+
+def drift_inputs(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(mu, sigma^2, theta) for each resampled series of log-returns.
+
+    The mean of log-returns is already the drift of the log-price, nu = mu - sigma^2/2, so mu
+    is recovered by adding sigma^2/2 back. The version that ran in June 2026 used the mean as mu
+    itself, which took sigma^2/2 off twice.
+    """
+    nu = samples.mean(axis=1)
+    sigma2 = np.maximum(samples.var(axis=1, ddof=1), 1e-12)
+    return nu + sigma2 / 2.0, sigma2, 2.0 * nu / sigma2
 
 
 # --------------------------------------------------------- barrier maths
@@ -182,9 +191,7 @@ def optimise_overlay(
     x = np.asarray(log_rets, dtype=float)
 
     samples = block_bootstrap(x, n_bootstrap, block_len, rng)
-    mu_b = samples.mean(axis=1)
-    sigma2_b = np.maximum(samples.var(axis=1, ddof=1), 1e-12)
-    theta_b = (2.0 * mu_b - sigma2_b) / sigma2_b
+    mu_b, sigma2_b, theta_b = drift_inputs(samples)
 
     best: dict | None = None
     for a in grid_a:
@@ -216,7 +223,7 @@ def optimise_overlay(
 
 # ------------------------------------------------------------- manager
 _DEFAULTS = {
-    "lookback_days": 60,  # calendar days of hourly bars
+    "lookback_days": 60,  # trading days of hourly bars
     "bars_per_day": 7,  # hourly bars in a 6.5h US session
     "n_bootstrap": 1000,
     "block_days": 5,  # trading days per bootstrap block
@@ -225,7 +232,6 @@ _DEFAULTS = {
     "grid_a": [0.005, 0.01, 0.015, 0.02, 0.03],  # stop-loss
     "grid_b": [0.005, 0.01, 0.015, 0.02, 0.03, 0.04],  # take-profit
     "monitor_interval_minutes": 5,
-    "overlay_log": "overlay_log.json",
     "seed": None,  # set for reproducible bootstraps
 }
 
@@ -246,7 +252,6 @@ class KellyOverlay:
         if not self.grid_a or not self.grid_b:
             raise ValueError("overlay grid_a / grid_b must be non-empty")
         self.monitor_interval_minutes = int(cfg["monitor_interval_minutes"])
-        self.log_name = cfg["overlay_log"]
         self.rng = np.random.default_rng(cfg["seed"])
 
     def compute(self, hourly_closes: pd.DataFrame, weights: dict[str, float]) -> OverlayResult:
@@ -261,74 +266,3 @@ class KellyOverlay:
             self.f_cap,
             self.rng,
         )
-
-
-# -------------------------------------------------------------- logging
-def _append_json(path: Path | str, entry: dict) -> None:
-    path = Path(path)
-    log = []
-    if path.exists():
-        try:
-            log = json.loads(path.read_text())
-        except json.JSONDecodeError:
-            log = []
-    log.append(entry)
-    path.write_text(json.dumps(log, indent=2))
-
-
-def append_overlay_entry(
-    path: Path | str, timestamp: datetime, result: OverlayResult, weights: dict[str, float]
-) -> None:
-    """Hourly overlay record, alongside the Markowitz weights it scales."""
-    _append_json(
-        path,
-        {
-            "timestamp": timestamp.isoformat(),
-            "type": "hourly",
-            "f_star": round(result.f_star, 6),
-            "a_star": result.a_star,
-            "b_star": result.b_star,
-            "mean_G": result.mean_G,
-            "std_G": result.std_G,
-            "G_adj": result.G_adj,
-            "lambda": result.lam,
-            "mu_hat_hourly": result.mu_hat,
-            "sigma_hat_hourly": result.sigma_hat,
-            "n_obs": result.n_obs,
-            "markowitz_weights": {t: round(w, 6) for t, w in weights.items()},
-        },
-    )
-
-
-def append_breaker_event(
-    path: Path | str,
-    timestamp: datetime,
-    cum_log_ret: float,
-    a_star: float,
-    b_star: float,
-    value: float,
-    side: str,
-) -> None:
-    """Circuit-breaker record: portfolio flattened to cash."""
-    _append_json(
-        path,
-        {
-            "timestamp": timestamp.isoformat(),
-            "type": "circuit_breaker",
-            "side": side,  # "take_profit" or "stop_loss"
-            "cum_log_return_since_rebalance": round(cum_log_ret, 6),
-            "a_star": a_star,
-            "b_star": b_star,
-            "portfolio_value": round(value, 2),
-        },
-    )
-
-
-def load_overlay_log(path: Path | str) -> list[dict]:
-    path = Path(path)
-    if not path.exists():
-        return []
-    try:
-        return json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return []

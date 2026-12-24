@@ -134,6 +134,7 @@ uv run ruff check . && uv run ruff format --check .
 - Decide how the drawdown limit should treat an account that is already in cash.
 - Repeat the backtest on assets chosen by a rule, to remove the hindsight.
 
-## Licence
+## Credits and licence
 
-[MIT](LICENSE). Nothing here is investment advice.
+Built by Gabriel Singleton with help from AI coding tools. Prices come from Yahoo Finance.
+[MIT licence](LICENSE). Nothing here is investment advice.

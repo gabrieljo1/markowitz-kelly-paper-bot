@@ -36,7 +36,7 @@ What this shows:
   0.21 to 0.91 below. The overlay resamples at random, and five random seeds gave Sharpe ratios from
   0.25 to 0.40. The table shows the first seed, which was the lowest.
 - **Most of the damage came from the breakers.** They sold everything 153 times and bought it back
-  an hour later, which cost money without avoiding losses.
+  at the next hour, which cost money without avoiding losses.
 - **Markowitz did not reliably beat equal weight.** The gap in Sharpe ratio was +0.17 over 21 years
   (95% interval −0.02 to 0.35) and −0.17 over the hourly period (−0.66 to 0.28).
 
@@ -118,7 +118,7 @@ uv run ruff check . && uv run ruff format --check .
 
 - **The two safety rules can lock the account.** If a breaker sells everything while the account is
   more than 10% below its peak, the drawdown limit then blocks buying back in, and cash cannot climb
-  out of a drawdown. In the backtest this lasted 82 hours in April 2025, and ended only because
+  out of a drawdown. In the backtest this lasted 82 trading hours in April 2025, and ended only because
   cash earns interest there. The live bot's cash earns nothing, so it would stay locked. The rule is
   kept as it ran, because changing it after seeing the results would be tuning.
 - The drawdown limit also freezes the baseline's weights in long falls: it blocked 10% of the daily

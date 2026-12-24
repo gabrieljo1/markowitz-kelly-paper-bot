@@ -1,0 +1,47 @@
+# Portfolio optimisation system configuration
+# PAPER TRADING ONLY — no real broker, no real money.
+
+mode: paper
+
+universe:
+  tickers: [AAPL, MSFT, JPM, GLD, TLT]
+
+data:
+  cache_dir: .cache          # local parquet cache for yfinance data
+  daily_lookback_days: 120   # calendar days of daily bars to fetch (>= window)
+  minute_period: 5d          # yfinance period for minute bars (1m limited to 7d)
+
+optimiser:
+  return_window: 60          # rolling window of daily returns (trading days)
+  max_weight: 0.30           # long-only cap per asset
+  min_weight: 0.0
+  risk_free_rate: 0.04       # annualised, used in Sharpe objective
+  trading_days_per_year: 252
+
+overlay:
+  lookback_days: 60          # calendar days of hourly bars for the input series
+  bars_per_day: 7            # hourly bars in a 6.5h US session
+  n_bootstrap: 1000          # B: block-bootstrap samples per hour
+  block_days: 5              # trading days per block (block_len = 5*7 bars)
+  lambda: 1.0                # risk aversion in G_adj = mean(G) - lambda*std(G)
+  f_cap: 1.0                 # max leverage multiplier (1.0 = no leverage)
+  grid_a: [0.005, 0.01, 0.015, 0.02, 0.03]        # stop-loss barriers (log-ret)
+  grid_b: [0.005, 0.01, 0.015, 0.02, 0.03, 0.04]  # take-profit barriers
+  monitor_interval_minutes: 5   # circuit-breaker check cadence
+  overlay_log: overlay_log.json
+  seed: null                 # set an int for reproducible bootstraps
+
+risk:
+  max_drawdown: 0.10         # halt rebalancing if portfolio drawdown exceeds 10%
+  max_volatility: 0.25       # annualised portfolio vol threshold
+  vol_window: 20             # days used to estimate realised vol
+
+execution:
+  initial_capital: 100000.0  # paper account starting cash (USD)
+  trade_log: paper_trades.json
+
+scheduler:
+  interval_minutes: 60
+  market_open: "09:30"       # US/Eastern
+  market_close: "16:00"
+  timezone: America/New_York
